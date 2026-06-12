@@ -88,7 +88,11 @@ void FPixelReader::WritePixelsToBuffer(
     RHIGetRenderQueryResult(Query, OldAbsTime, true);
   }
 
-  AsyncTask(ENamedThreads::HighTaskPriority,
+  // Must run on a generic background worker, never a render-pipeline named
+  // thread. The task busy-waits on FRHIGPUTextureReadback::IsReady(), whose
+  // completion the RHI thread itself has to drive; scheduling it on the RHI
+  // (or render) thread deadlocks the whole pipeline.
+  AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
     [=, Pool = std::move(Pool),
         Fallback = std::move(FallbackReadback)]() mutable {
     {
@@ -104,7 +108,11 @@ void FPixelReader::WritePixelsToBuffer(
       FPixelFormatInfo PixelFormat = GPixelFormats[BackBufferPixelFormat];
       uint32 ExpectedRowBytes = BackBufferSize.X * PixelFormat.BlockBytes;
       int32 Size = (BackBufferSize.Y * (PixelFormat.BlockBytes * BackBufferSize.X));
-      void* LockedData = Readback->Lock(Size);
+      // FRHIGPUTextureReadback::Lock takes its argument by reference and writes
+      // the row stride (in pixels) back into it. It must not alias `Size`, or
+      // the payload length collapses to a single row's pixel count.
+      int32 RowPitchInPixels = 0;
+      void* LockedData = Readback->Lock(RowPitchInPixels);
       if (LockedData)
       {
         FuncForSending(LockedData, Size, Offset, ExpectedRowBytes);
